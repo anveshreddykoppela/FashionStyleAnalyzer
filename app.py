@@ -30,15 +30,30 @@ class StyleFinderApp:
             FileNotFoundError: If the dataset file is not found
             ValueError: If the dataset is empty or invalid
         """
-        # TODO: Check if dataset file exists and raise FileNotFoundError if not
+        # Check if dataset file exists and raise FileNotFoundError if not
+        if not os.path.exists(dataset_path):
+            raise FileNotFoundError(f"File:{dataset_path} does not exist")
+        
+        # Load the dataset   
+        self.data = pd.read_pickle(dataset_path)
+
+        # Check if dataset is empty and raise ValueError if it is
+        if self.data.empty:
+            raise ValueError("The loaded dataset is empty")
+
+        # Initialize image processor component
+        self.image_processor = ImageProcessor(
+            image_size = config.IMAGE_SIZE,
+            norm_mean = config.NORMALIZATION_MEAN,
+            norm_std = config.NORMALIZATION_STD
+        )
             
-        # TODO: Load the dataset
-        
-        # TODO: Check if dataset is empty and raise ValueError if it is
-        
-        # TODO: Initialize image processor component
-        
-        # TODO: Initialize LLM service component
+        # Initialize LLM service component
+        self.llm_service = LlamaVisionService(
+            project_id = config.PROJECT_ID,
+            model_id = config.LLAMA_MODEL_ID,
+            region = config.REGION
+        )
         
         # TODO: Initialize search service component if API key is provided
 
@@ -52,58 +67,171 @@ class StyleFinderApp:
         Returns:
             str: Formatted response with fashion analysis
         """
-        # TODO: Save the image temporarily if it's not already a file path
+        # Save the image temporarily if it's not already a file path
+        if not isinstance(image, str):
+            temp_file = NamedTemporaryFile(delete=False, suffix=".jpg")
+            image_path = temp_file.name
+            image.save(image_path)
+        else: 
+            image_path = image
+        # Encode the image using the image processor
+        user_encoding  = self.image_processor.encode_image(image_path, is_url=False)
+        if user_encoding["vector"] is None:
+            return "Error: Unable to process the image. Please try another image."
         
-        # TODO: Encode the image using the image processor
+        # Find the closest match in the dataset
+        closest_row, similarity_score = self.image_processor.find_closest_match(user_encoding["vector"], self.data)
+        # Check if a match was found
+        if closest_row is None:
+            return "Error: Similar item not found. Please try another image"
+        # Log match details
+        print(f"Closest item found: {closest_row['Item Name']} similarity: {similarity_score:.2f}")
+
+        # Get all related items for the matched image
+        all_items = get_all_items_for_image(closest_row['Image URL'], self.data)
+        # Check if items were found
+        if all_items.empty:
+            return "Error: No items found for the matched image"
+        # Generate fashion response using the LLM service
+        bot_response = self.llm_service.generate_fashion_response(
+            user_image_base64 = user_encoding['base64'],
+            matched_row = closest_row,
+            all_items = all_items,
+            similarity_score = similarity_score,
+            threshold = config.SIMILARITY_THRESHOLD
+            )
+        # Clean up temporary files
+        if not isinstance(image, str):
+            try:
+                os.unlink(image_path)
+            except:
+                pass
         
-        # TODO: Check if encoding was successful
-        
-        # TODO: Find the closest match in the dataset
-        
-        # TODO: Check if a match was found
-        
-        # TODO: Log match details
-        
-        # TODO: Get all related items for the matched image
-        
-        # TODO: Check if items were found
-        
-        # TODO: Generate fashion response using the LLM service
-        
-        # TODO: Clean up temporary files
-        
-        # TODO: Process and return the response
+        return process_response(bot_response)
+        # Process and return the response
 
 
 def create_gradio_interface(app):
     """
     Create and configure the Gradio interface.
-    
+
     Args:
         app (StyleFinderApp): Instance of the StyleFinderApp
         
     Returns:
         gr.Blocks: Configured Gradio interface
     """
-    # TODO: Create Gradio Blocks interface
-    
-    # TODO: Add introduction section
-    
-    # TODO: Add example images section
-    
-    # TODO: Add example image buttons
-    
-    # TODO: Add image input, submit button, and status components
-    
-    # TODO: Add output display component
-    
-    # TODO: Configure submit button click event handlers
-    
-    # TODO: Configure example image button event handlers
-    
-    # TODO: Add information about the application
-    
-    # TODO: Return the configured interface
+    with gr.Blocks(theme=gr.themes.Soft(), title="Fashion Style Analyzer") as demo:
+        # Introduction
+        gr.Markdown(
+            """
+            # Fashion Style Analyzer
+            
+            Upload an image to analyze fashion elements and get detailed information about the items.
+            This application combines computer vision, vector similarity, and large language models 
+            to provide detailed fashion analysis.
+            """
+        )
+        
+        # Example images section - moved higher up
+        gr.Markdown("### Example Images")
+        with gr.Row():
+            # Display the images directly
+            gr.Image(value="examples/test-1.png", label="Example 1", show_label=True, scale=1)
+            gr.Image(value="examples/test-2.png", label="Example 2", show_label=True, scale=1)
+            gr.Image(value="examples/test-3.png", label="Example 3", show_label=True, scale=1)
+        
+        # Example image buttons
+        with gr.Row():
+            example1_btn = gr.Button("Use Example 1")
+            example2_btn = gr.Button("Use Example 2")
+            example3_btn = gr.Button("Use Example 3")
+        
+        with gr.Row():
+            with gr.Column(scale=1):
+                # Image input component
+                image_input = gr.Image(
+                    type="pil", 
+                    label="Upload Fashion Image"
+                )
+                
+                # Submit button
+                submit_btn = gr.Button("Analyze Style", variant="primary")
+                
+                # Status indicator
+                status = gr.Markdown("Ready to analyze.")
+            
+            with gr.Column(scale=2):
+                # Output markdown component for displaying analysis results
+                output = gr.Markdown(
+                    label="Style Analysis Results",
+                    height=700
+                )
+        
+        # Event handlers
+        # 1. Submit button click with processing indicator
+        submit_btn.click(
+            fn=lambda: "Analyzing image... This may take a few moments.",
+            inputs=None,
+            outputs=status
+        ).then(
+            fn=app.process_image,
+            inputs=[image_input],
+            outputs=output
+        ).then(
+            fn=lambda: "Analysis complete!",
+            inputs=None,
+            outputs=status
+        )
+        
+        # 2. Example image buttons
+        example1_btn.click(
+            fn=lambda: "examples/test-1.png", 
+            inputs=None, 
+            outputs=image_input
+        ).then(
+            fn=lambda: "Example 1 loaded. Click 'Analyze Style' to process.",
+            inputs=None,
+            outputs=status
+        )
+        
+        example2_btn.click(
+            fn=lambda: "examples/test-2.png", 
+            inputs=None, 
+            outputs=image_input
+        ).then(
+            fn=lambda: "Example 2 loaded. Click 'Analyze Style' to process.",
+            inputs=None,
+            outputs=status
+        )
+        
+        example3_btn.click(
+            fn=lambda: "examples/test-3.png", 
+            inputs=None, 
+            outputs=image_input
+        ).then(
+            fn=lambda: "Example 3 loaded. Click 'Analyze Style' to process.",
+            inputs=None,
+            outputs=status
+        )
+        
+        # Information about the application
+        gr.Markdown(
+            """
+            ### About This Application
+            
+            This system analyzes fashion images using:
+            
+            - **Image Encoding**: Converting fashion images into numerical vectors
+            - **Similarity Matching**: Finding visually similar items in a database
+            - **Advanced AI**: Generating detailed descriptions of fashion elements
+            
+            The analyzer identifies garments, fabrics, colors, and styling details from images.
+            The database includes information on outfits with brand and pricing details.
+            """
+        )
+
+    return demo
 
 if __name__ == "__main__":
     try:
